@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.agentpad.workspace.data.DshGoPluginStore
 import com.agentpad.workspace.data.dshgo.DshGoMarketStats
+import com.agentpad.workspace.data.dshgo.DshGoPluginPrompt
+import com.agentpad.workspace.data.dshgo.DshGoPluginTools
 import com.agentpad.workspace.data.dshgo.DshGoRuntime
 import com.agentpad.workspace.ui.*
 import java.io.File
@@ -400,6 +402,12 @@ class DshGoPluginCenterActivity : ComponentActivity() {
         }
         var showConfig by remember(plugin.name) { mutableStateOf(false) }
         val contributions = remember(plugin.name) { DshGoPluginStore.contributionsFor(plugin) }
+        val promptFiles = remember(plugin.name) {
+            if (plugin.source == "local") DshGoPluginPrompt.promptFileNames(context, plugin.name) else emptyList()
+        }
+        val declaredTools = remember(plugin.name) {
+            if (plugin.source == "local") DshGoPluginTools.declared(context, plugin) else emptyList()
+        }
 
         Dialog(onDismissRequest = onClose) {
             Column(
@@ -425,6 +433,20 @@ class DshGoPluginCenterActivity : ComponentActivity() {
                     SectionLabel("权限")
                     Text(plugin.permissions.joinToString(" · "), fontSize = 13.sp,
                         color = AColors.InkSoft)
+                }
+                if (promptFiles.isNotEmpty()) {
+                    SectionLabel("AI 提示词")
+                    Text(promptFiles.joinToString(" · "), fontSize = 13.sp,
+                        color = AColors.InkSoft)
+                    Text("插件启用后进入系统上下文。", fontSize = 12.sp,
+                        color = AColors.Muted, modifier = Modifier.padding(top = 2.dp))
+                }
+                if (declaredTools.isNotEmpty()) {
+                    SectionLabel("AI 工具")
+                    Text(declaredTools.joinToString(" · ") { it.name }, fontSize = 13.sp,
+                        color = AColors.InkSoft)
+                    Text("插件启用后注册到工具列表。", fontSize = 12.sp,
+                        color = AColors.Muted, modifier = Modifier.padding(top = 2.dp))
                 }
                 if (plugin.category.isNotBlank()) {
                     SectionLabel("分类")

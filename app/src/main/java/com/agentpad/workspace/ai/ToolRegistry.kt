@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.agentpad.workspace.data.dshgo.DshGoPluginTools
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -42,6 +43,8 @@ projectDir = projectDir,
     private val skillSpecs = linkedMapOf<String, ToolSpec>()
     /** 本次 loadSkills() 动态注册的 skill__ 工具名，用于下次加载时反注册，避免启停/变更后残留。 */
     private val registeredSkillToolNames = mutableListOf<String>()
+    /** 本次 loadDshGoTools() 注册的本地插件工具名，用于刷新时反注册。 */
+    private val registeredDshGoToolNames = mutableListOf<String>()
 
     init {
         register("terminal") { args ->
@@ -137,6 +140,7 @@ projectDir = projectDir,
         loadPlugins()
         loadRemoteTools()
         loadSkills()
+        loadDshGoTools()
 
         // ---- 多子智能体代理协调（API 设置里的独立开关控制）----
         // 关闭时这两个工具根本不注册 → 不会出现在 specs() → 模型完全看不到，
@@ -364,6 +368,46 @@ projectDir = projectDir,
             val toolName = "plugin__${p.manifest.id}"
             pluginManifests[toolName] = p
             tools[toolName] = { args -> runPlugin(p, args) }
+        }
+    }
+
+    /**
+     * 注册已启用本地 dsh-Go 插件在 index.js 里声明的工具。
+     * 这类包属于 DSH 主机（Node），Android 侧读取工具名/描述/schema 让模型可见；
+     * profile 类工具返回插件版本、提示词文件和注入状态。
+     */
+    fun loadDshGoTools() {
+        registeredDshGoToolNames.forEach {
+            tools.remove(it)
+            remoteSpecs.remove(it)
+        }
+        registeredDshGoToolNames.clear()
+        val enabled = runCatching { DshGoPluginTools.enabled(appContext) }.getOrElse { emptyList() }
+        for ((p, d) in enabled) {
+            var name = d.name
+            if (tools.containsKey(name)) {
+                name = "dshgo__${p.name}__${d.name}".replace(Regex("[^A-Za-z0-9_.-]"), "_")
+            }
+            var suffix = 2
+            while (tools.containsKey(name)) {
+                name = "dshgo__${p.name}__${d.name}_$suffix"
+                    .replace(Regex("[^A-Za-z0-9_.-]"), "_")
+                suffix++
+            }
+            val spec = ToolSpec(
+                name,
+                "[本地 dsh-Go 插件 ${p.title} v${p.version}] ${d.description}",
+                d.schema,
+            )
+            registerRemote(name, spec) { _ ->
+                runCatching { DshGoPluginTools.result(appContext, p, d).toString() }
+                    .getOrElse { e ->
+                        JSONObject().put("success", false)
+                            .put("error", e.message ?: "plugin tool failed")
+                            .toString()
+                    }
+            }
+            registeredDshGoToolNames.add(name)
         }
     }
 

@@ -3670,6 +3670,8 @@ private fun streamedToolLineStats(name: String, rawArguments: String): Pair<Int,
         // 以前只发工具清单，模型不知道自己在哪工作，只能 find/ls 满盘摸。
         // 照参考源码 SystemPromptConfig.getWorkspaceGuidelines 的做法。
         val wsGuide = ToolProtocol.workspaceGuidance(sessionWorkspace.absolutePath)
+        // 插件启停后无需重开会话：每轮请求前刷新本地 dsh-Go 工具注册表。
+        runCatching { toolRegistry.loadDshGoTools() }
         val sysBase = ToolProtocol.systemPrompt(toolRegistry.specs())
         // 工具 / 工作区纪律整块：默认语气与工具机制都在这里，**排在最后**。
         val toolBlock = if (executed.isNotEmpty()) {
@@ -3687,6 +3689,10 @@ private fun streamedToolLineStats(name: String, rawArguments: String): Pair<Int,
         //   角色卡（<about_user>）的语义仍是「用户是谁」，不是让 AI 演的人；
         //   这里改的是位置与权重，不改语义。
         val userCue = com.agentpad.workspace.ai.PromptStore.combined(this@ChatActivity, session.id)
+        // 本地 dsh-Go 插件：启用后把 prompts/*.md 与 index.js 声明的工具接进系统上下文。
+        val dshgoCue = runCatching {
+            com.agentpad.workspace.data.dshgo.DshGoPluginPrompt.enabledPrompt(this@ChatActivity)
+        }.getOrDefault("")
         val characterCue = runCatching {
             val lastUser = fullHistory.lastOrNull { it.role == "user" }?.content.orEmpty()
             com.agentpad.workspace.data.CharacterStore.activePrompt(this@ChatActivity, lastUser)
@@ -3718,7 +3724,7 @@ private fun streamedToolLineStats(name: String, rawArguments: String): Pair<Int,
 
         // autoCue（技能正文）刻意仍然拼在「最后一条用户消息」之前（见 history.forEachIndexed），
         // 因为它必须离当前输入最近，模型才会真的照做。
-        val userBlocks = listOf(userCue, characterCue, memoryCue, skillCatalog, activationCue)
+        val userBlocks = listOf(userCue, dshgoCue, characterCue, memoryCue, skillCatalog, activationCue)
             .filter { it.isNotBlank() }
             .joinToString("\n\n") { it.trim() }
 

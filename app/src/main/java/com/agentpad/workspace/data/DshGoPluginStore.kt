@@ -415,10 +415,9 @@ object DshGoPluginStore {
                     temp.copyRecursively(dest, overwrite = true)
                 }
                 temp.deleteRecursively()
-                val wasEnabled = isEnabled(c, plugin.name)
                 setInstalled(c, plugin.name, true)
-                setEnabled(c, plugin.name, wasEnabled)
-                return ImportResult(true, "插件「${plugin.title}」已导入，去已安装启用", plugin)
+                setEnabled(c, plugin.name, true)
+                return ImportResult(true, "插件「${plugin.title}」已导入并启用", plugin)
             }
         } catch (e: Exception) {
             return ImportResult(false, "导入失败：${e.message ?: "未知错误"}")
