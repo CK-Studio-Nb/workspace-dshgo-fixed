@@ -305,11 +305,11 @@ object DshGoContributions {
         turnNotes = parseRefs(o, Slots.TURN_NOTE),
     )
 
-    /** 解析 package.json 的 dshGo 清单对象。 */
+    /** 解析 package.json 的 dshGo / dsh 清单对象。 */
     fun parseManifest(manifest: JSONObject): Decl {
-        val d = manifest.optJSONObject("dshGo") ?: return Decl(0)
-        val c = d.optJSONObject("contributes") ?: d
-        return parseContributes(c, d.optInt("v", 1))
+        val d = manifest.optJSONObject("dshGo") ?: manifest.optJSONObject("dsh") ?: return Decl(0)
+        val c = d.optJSONObject("contributes") ?: manifest.optJSONObject("contributes") ?: d
+        return parseContributes(c, d.optInt("v", manifest.optInt("v", 1)))
     }
 
     /** 解析 contributions 响应里的单个 plugin 条目。 */

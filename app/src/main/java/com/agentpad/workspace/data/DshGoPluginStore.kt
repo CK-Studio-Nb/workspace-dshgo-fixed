@@ -2,8 +2,12 @@ package com.agentpad.workspace.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.agentpad.workspace.data.dshgo.DshGoContributions
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 
 /**
  * dsh-Go 插件数据层：读取 assets 内的市场索引、文档、示例，
@@ -22,6 +26,9 @@ object DshGoPluginStore {
         val keywords: List<String>,
         val screenshots: List<String>,
         val homepage: String,
+        val source: String = "market",
+        val permissions: List<String> = emptyList(),
+        val contributes: DshGoContributions.Decl = DshGoContributions.Decl(0),
     )
 
     data class Contribution(
@@ -30,10 +37,19 @@ object DshGoPluginStore {
         val label: String,
     )
 
+    data class ImportResult(
+        val ok: Boolean,
+        val message: String,
+        val plugin: Plugin? = null,
+    )
+
     private const val PREFS = "dshgo_plugins"
     private const val KEY_INSTALLED = "installed"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_CONFIG = "config_"
+    private const val CUSTOM_DIR = "dshgo_custom_plugins"
+    private const val MAX_IMPORT_BYTES = 64L * 1024L * 1024L
+    private const val MAX_IMPORT_ENTRIES = 2000
 
     private fun prefs(c: Context): SharedPreferences =
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -53,7 +69,7 @@ object DshGoPluginStore {
         return out
     }
 
-    /** 读取全部官方市场插件（assets/dshgo/market 目录内的 .json）。 */
+    /** 读取全部官方市场插件（assets/dshgo/market 目录内的 .json）+ 本地导入插件。 */
     fun loadPlugins(c: Context): List<Plugin> {
         val out = ArrayList<Plugin>()
         val am = c.assets
@@ -79,7 +95,10 @@ object DshGoPluginStore {
             } catch (_: Exception) {
             }
         }
-        return out
+        val merged = LinkedHashMap<String, Plugin>()
+        out.forEach { merged[it.name] = it }
+        loadCustomPlugins(c).forEach { merged[it.name] = it }
+        return merged.values.toList()
     }
 
     /** 读取内置文档（协议 / 设计 / 整体理解总结）。 */
@@ -132,7 +151,16 @@ object DshGoPluginStore {
 
     fun setInstalled(c: Context, name: String, installed: Boolean) {
         val s = readSet(c, KEY_INSTALLED).toMutableSet()
-        if (installed) s.add(name) else s.remove(name)
+        if (installed) {
+            s.add(name)
+        } else {
+            s.remove(name)
+            setEnabled(c, name, false)
+            prefs(c).edit().remove(KEY_CONFIG + name).apply()
+            if (name.isNotBlank()) {
+                customDirFor(c, name).takeIf { it.exists() }?.deleteRecursively()
+            }
+        }
         prefs(c).edit().putStringSet(KEY_INSTALLED, s).apply()
     }
 
@@ -177,6 +205,40 @@ object DshGoPluginStore {
     /** 该插件在会话内的贡献点（composer 条 / 消息菜单 / 面板 / 岛 / 座位）。 */
     fun contributionsFor(p: Plugin): List<Contribution> {
         val out = ArrayList<Contribution>()
+        val decl = p.contributes
+        if (decl.slotIds.isNotEmpty()) {
+            decl.actions.forEach {
+                out.add(Contribution("composer.strip", "native", it.label.ifBlank { it.id }))
+            }
+            decl.messageActions.forEach {
+                out.add(Contribution("message.menu", "native", it.label.ifBlank { it.id }))
+            }
+            decl.strips.forEach {
+                out.add(Contribution("composer.strip", "strip", it.text.ifBlank { it.id }))
+            }
+            decl.panels.forEach {
+                out.add(Contribution("chat.panel", "panel", it.title.ifBlank { it.id }))
+            }
+            decl.media.forEach {
+                out.add(Contribution("chat.panel", "media", it.text.ifBlank { it.id }))
+            }
+            decl.micro.forEach {
+                out.add(Contribution("chat.panel", "micro", it.text.ifBlank { it.id }))
+            }
+            decl.overlays.forEach {
+                out.add(Contribution("settings.seat", "overlay", it.text.ifBlank { it.id }))
+            }
+            decl.composerTools.forEach {
+                out.add(Contribution("composer.strip", "tool", it.label.ifBlank { it.id }))
+            }
+            decl.sessionActions.forEach {
+                out.add(Contribution("session.actions", "native", it.label.ifBlank { it.id }))
+            }
+            decl.turnNotes.forEach {
+                out.add(Contribution("turn.note", "ref", it.text.ifBlank { it.id }))
+            }
+            return out
+        }
         if ("android" in p.tags || p.category == "tools") {
             out.add(Contribution("composer.strip", "native", "输入条插件按钮"))
             out.add(Contribution("message.menu", "native", "消息插件菜单"))
@@ -191,5 +253,177 @@ object DshGoPluginStore {
             out.add(Contribution("settings.seat", "webLink", "在 DSH Web 打开"))
         }
         return out
+    }
+
+    // ── 本地自定义插件包（zip -> 私有目录） ─────────────────────────────
+
+    private fun customRoot(c: Context): File = File(c.filesDir, CUSTOM_DIR).apply { mkdirs() }
+
+    private fun safeId(name: String): String {
+        val raw = name.trim()
+        if (raw.isEmpty()) return ""
+        val cleaned = raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return if (cleaned.startsWith(".")) "p$cleaned" else cleaned
+    }
+
+    fun customDirFor(c: Context, name: String): File = File(customRoot(c), safeId(name))
+
+    fun isCustom(c: Context, name: String): Boolean = customDirFor(c, name).isDirectory
+
+    fun loadCustomPlugins(c: Context): List<Plugin> {
+        val dirs = customRoot(c).listFiles()?.filter { it.isDirectory } ?: return emptyList()
+        return dirs.mapNotNull { dir ->
+            val mf = File(dir, "package.json")
+            if (!mf.isFile) return@mapNotNull null
+            runCatching { parseCustomManifest(JSONObject(mf.readText())) }.getOrNull()
+        }.sortedBy { it.title.lowercase() }
+    }
+
+    private fun parseCustomManifest(o: JSONObject): Plugin? {
+        val dshGo = o.optJSONObject("dshGo")
+        val dsh = o.optJSONObject("dsh")
+        if (dshGo == null && dsh == null) return null
+
+        val pkgName = o.optString("name").trim()
+            .ifBlank { dshGo?.optString("id").orEmpty() }
+            .ifBlank { dsh?.optString("id").orEmpty() }
+            .trim()
+        if (pkgName.isEmpty()) return null
+
+        val title = dshGo?.let { localText(it.opt("title")).ifBlank { localText(it.opt("name")) } }
+            .orEmpty()
+            .ifBlank { dsh?.optString("name").orEmpty() }
+            .ifBlank { o.optString("title") }
+            .ifBlank { pkgName }
+        val summary = dshGo?.let { localText(it.opt("summary")) }
+            .orEmpty()
+            .ifBlank { o.optString("description") }
+            .ifBlank { dsh?.optString("description").orEmpty() }
+            .ifBlank { "本地 dsh-Go 插件" }
+        val version = dshGo?.optString("version").orEmpty()
+            .ifBlank { dsh?.optString("version").orEmpty() }
+            .ifBlank { o.optString("version") }
+            .ifBlank { "0.0.0" }
+        val category = dshGo?.optString("category").orEmpty().ifBlank { "custom" }
+        val tags = buildList {
+            if (dshGo != null) add("native") else add("desktop")
+            add("local")
+            dshGo?.optJSONArray("tags")?.let { addAll(strList(it)) }
+        }.distinct()
+        val keywords = dshGo?.optJSONArray("keywords")?.let { strList(it) }
+            ?.ifEmpty { listOf(title, pkgName) } ?: listOf(title, pkgName)
+        val screenshots = dshGo?.optJSONArray("screenshots")?.let { strList(it) } ?: emptyList()
+        val homepage = dshGo?.optString("homepage").orEmpty()
+            .ifBlank { o.optString("homepage") }
+            .ifBlank { o.optJSONObject("repository")?.optString("url").orEmpty() }
+        val permissions = permissionsOf(dsh?.opt("permissions"))
+        val contributes = DshGoContributions.parseManifest(o)
+
+        return Plugin(
+            name = pkgName,
+            version = version,
+            title = title,
+            summary = summary,
+            category = category,
+            tags = tags,
+            keywords = keywords,
+            screenshots = screenshots,
+            homepage = homepage,
+            source = "local",
+            permissions = permissions,
+            contributes = contributes,
+        )
+    }
+
+    private fun permissionsOf(v: Any?): List<String> = when (v) {
+        is JSONArray -> (0 until v.length()).mapNotNull { v.optString(it).ifBlank { null } }
+        is String -> v.split(',', '，', '、').map { it.trim() }.filter { it.isNotEmpty() }
+        else -> emptyList()
+    }
+
+    /**
+     * 从 zip 导入 dsh-Go / DSH 插件包。
+     *
+     * 支持两种清单：
+     *  - package.json -> dshGo：原生插件协议（contributes / 视图）
+     *  - package.json -> dsh：DSH 桌面插件（bundle / client / permissions）
+     *
+     * zip 可以带一层顶层目录；解包前先定位最短路径的 package.json，
+     * 再按同一前缀安全写入应用私有目录。
+     */
+    fun installFromZip(c: Context, zipFile: File): ImportResult {
+        if (!zipFile.isFile) return ImportResult(false, "插件包读取失败")
+        val temp = File(c.cacheDir, "dshgo_import_${System.currentTimeMillis()}")
+        if (temp.exists()) temp.deleteRecursively()
+        try {
+            ZipFile(zipFile).use { zf ->
+                val entries = ArrayList<ZipEntry>()
+                val en = zf.entries()
+                while (en.hasMoreElements()) {
+                    val e = en.nextElement()
+                    if (!e.isDirectory) entries.add(e)
+                }
+                if (entries.size > MAX_IMPORT_ENTRIES) {
+                    return ImportResult(false, "插件包文件数量超出限制")
+                }
+                var total = 0L
+                for (e in entries) {
+                    val sz = e.size
+                    if (sz > 0) total += sz
+                    if (total > MAX_IMPORT_BYTES) {
+                        return ImportResult(false, "插件包体积超出限制")
+                    }
+                }
+                val manifestEntry = entries
+                    .filter {
+                        it.name.replace('\\', '/').endsWith("package.json") &&
+                            !it.name.contains("node_modules")
+                    }
+                    .minByOrNull { it.name.count { ch -> ch == '/' } }
+                    ?: return ImportResult(false, "插件包缺少 package.json")
+                val manifestText = zf.getInputStream(manifestEntry).bufferedReader().use { it.readText() }
+                val manifest = runCatching { JSONObject(manifestText) }.getOrNull()
+                    ?: return ImportResult(false, "package.json 格式错误")
+                val plugin = parseCustomManifest(manifest)
+                    ?: return ImportResult(false, "package.json 缺少 dshGo 或 dsh 清单")
+                val safe = safeId(plugin.name)
+                if (safe.isEmpty()) return ImportResult(false, "插件名称为空")
+
+                val prefix = manifestEntry.name.replace('\\', '/').removeSuffix("package.json")
+                temp.mkdirs()
+                for (e in entries) {
+                    val raw = e.name.replace('\\', '/')
+                    if (!raw.startsWith(prefix)) continue
+                    val rel = raw.removePrefix(prefix)
+                    if (rel.isBlank()) continue
+                    if (rel.startsWith("/") || rel.split('/').any { it == ".." || it == "." }) continue
+                    val out = File(temp, rel)
+                    if (out.canonicalPath != temp.canonicalPath &&
+                        !out.canonicalPath.startsWith(temp.canonicalPath + File.separator)
+                    ) {
+                        continue
+                    }
+                    out.parentFile?.mkdirs()
+                    zf.getInputStream(e).use { input -> out.outputStream().use { input.copyTo(it) } }
+                }
+                if (!File(temp, "package.json").isFile) {
+                    return ImportResult(false, "插件包缺少根 package.json")
+                }
+                val dest = File(customRoot(c), safe)
+                if (dest.exists()) dest.deleteRecursively()
+                if (!temp.renameTo(dest)) {
+                    temp.copyRecursively(dest, overwrite = true)
+                }
+                temp.deleteRecursively()
+                val wasEnabled = isEnabled(c, plugin.name)
+                setInstalled(c, plugin.name, true)
+                setEnabled(c, plugin.name, wasEnabled)
+                return ImportResult(true, "插件「${plugin.title}」已导入，去已安装启用", plugin)
+            }
+        } catch (e: Exception) {
+            return ImportResult(false, "导入失败：${e.message ?: "未知错误"}")
+        } finally {
+            temp.deleteRecursively()
+        }
     }
 }

@@ -1,8 +1,13 @@
 package com.agentpad.workspace
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -12,6 +17,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,6 +34,7 @@ import com.agentpad.workspace.data.DshGoPluginStore
 import com.agentpad.workspace.data.dshgo.DshGoMarketStats
 import com.agentpad.workspace.data.dshgo.DshGoRuntime
 import com.agentpad.workspace.ui.*
+import java.io.File
 
 /**
  * dsh-Go 插件中心 —— 与 dsh-Go 源码同构的插件体系，独立于「插件（JS 沙箱）」页。
@@ -39,7 +47,7 @@ import com.agentpad.workspace.ui.*
  *   5. 贡献点：按插件标签推导会话内贡献位置（composer 条 / 消息菜单 / 面板 / 座岛）。
  *   6. 协议 / 示例：内置协议文档与示例插件原文浏览。
  *
- * 数据全部来自随包 assets/dshgo/，离线可用；不引入新依赖。
+ * 内置数据来自随包 assets/dshgo/；本地插件包导入到应用私有目录，离线可用。
  */
 class DshGoPluginCenterActivity : ComponentActivity() {
 
@@ -55,14 +63,37 @@ class DshGoPluginCenterActivity : ComponentActivity() {
     @Composable
     private fun Content() {
         val context = LocalContext.current
-        val plugins = remember { DshGoPluginStore.loadPlugins(context) }
+        var revision by remember { mutableIntStateOf(0) }
+        val plugins = remember(revision) { DshGoPluginStore.loadPlugins(context) }
         val docs = remember { DshGoPluginStore.loadDocs(context) }
         val examples = remember { DshGoPluginStore.loadExamples(context) }
-        val categories = remember { plugins.map { it.category }.distinct().sorted() }
+        val categories = remember(plugins) { plugins.map { it.category }.distinct().sorted() }
 
-        // revision 变化时强制重读安装/启用状态，保证安装后列表即时刷新
-        var revision by remember { mutableIntStateOf(0) }
+        // revision 变化时强制重读安装/启用状态，保证安装、导入、卸载后列表即时刷新
         val installed = remember(revision) { DshGoPluginStore.installedCount(context) }
+        val importLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            Thread {
+                val tmp = File(context.cacheDir, "dshgo_plugin_${System.currentTimeMillis()}.zip")
+                val copied = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tmp.outputStream().use { output -> input.copyTo(output) }
+                    } != null
+                }.getOrDefault(false)
+                val result = if (copied) {
+                    DshGoPluginStore.installFromZip(context, tmp)
+                } else {
+                    DshGoPluginStore.ImportResult(false, "读取插件包失败")
+                }
+                tmp.delete()
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+                    if (result.ok) revision++
+                }
+            }.start()
+        }
 
         var tab by remember { mutableIntStateOf(0) } // 0 市场 1 已安装 2 协议 3 示例
         var query by remember { mutableStateOf("") }
@@ -88,7 +119,12 @@ class DshGoPluginCenterActivity : ComponentActivity() {
                     when (tab) {
                         0 -> MarketTab(plugins, categories, query, category,
                             onQuery = { query = it }, onCategory = { category = it },
-                            onDetail = { detail = it })
+                            onDetail = { detail = it },
+                            onImport = {
+                                importLauncher.launch(
+                                    arrayOf("application/zip", "application/octet-stream", "*/*"),
+                                )
+                            })
                         1 -> InstalledTab(plugins, revision,
                             onDetail = { detail = it })
                         2 -> DocsTab(docs) { docDetail = it }
@@ -120,6 +156,7 @@ class DshGoPluginCenterActivity : ComponentActivity() {
         onQuery: (String) -> Unit,
         onCategory: (String) -> Unit,
         onDetail: (DshGoPluginStore.Plugin) -> Unit,
+        onImport: () -> Unit,
     ) {
         val q = query.trim()
         val filtered = plugins.filter { p ->
@@ -131,6 +168,30 @@ class DshGoPluginCenterActivity : ComponentActivity() {
                     p.keywords.any { it.contains(q, true) })
         }
         Column(Modifier.fillMaxSize()) {
+            AgentCard(padding = 14.dp, onClick = onImport) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                            .background(AColors.Accent.copy(alpha = .13f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Extension,
+                            contentDescription = null,
+                            tint = AColors.Accent,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text("添加本地 dsh-Go 插件", fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold, color = AColors.Ink)
+                        Text("选择 zip 包：package.json 内含 dshGo 或 dsh 清单",
+                            fontSize = 12.sp, color = AColors.Muted,
+                            modifier = Modifier.padding(top = 3.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = query,
                 onValueChange = onQuery,
@@ -154,7 +215,7 @@ class DshGoPluginCenterActivity : ComponentActivity() {
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             )
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -194,6 +255,11 @@ class DshGoPluginCenterActivity : ComponentActivity() {
                     Text(p.summary, fontSize = 12.sp, color = AColors.InkSoft,
                         modifier = Modifier.padding(top = 4.dp),
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (p.source == "local") {
+                    Text("本地", fontSize = 10.sp, color = AColors.Violet,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(end = 6.dp))
                 }
                 StatusBadge(installed)
             }
@@ -349,6 +415,16 @@ class DshGoPluginCenterActivity : ComponentActivity() {
                 if (plugin.summary.isNotBlank()) {
                     SectionLabel("简介")
                     Text(plugin.summary, fontSize = 13.sp, color = AColors.InkSoft, lineHeight = 19.sp)
+                }
+                if (plugin.source == "local") {
+                    SectionLabel("来源")
+                    Text("本地导入插件 · 文件已解包到应用私有目录", fontSize = 13.sp,
+                        color = AColors.InkSoft)
+                }
+                if (plugin.permissions.isNotEmpty()) {
+                    SectionLabel("权限")
+                    Text(plugin.permissions.joinToString(" · "), fontSize = 13.sp,
+                        color = AColors.InkSoft)
                 }
                 if (plugin.category.isNotBlank()) {
                     SectionLabel("分类")
