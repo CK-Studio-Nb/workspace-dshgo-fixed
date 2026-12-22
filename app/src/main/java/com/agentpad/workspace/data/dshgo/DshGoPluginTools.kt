@@ -22,13 +22,27 @@ object DshGoPluginTools {
 
     private const val EMPTY_SCHEMA = "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"
 
+    private var cacheRevision = -1L
+    private val mainCache = HashMap<String, Pair<String, String>>()
+    private val toolCache = HashMap<String, Pair<String, List<ToolDecl>>>()
+
     /** package.json.main 指向的 JS 入口；缺省 index.js。 */
     private fun entryFile(c: Context, p: DshGoPluginStore.Plugin): File {
         val dir = DshGoPluginStore.customDirFor(c, p.name)
-        val main = runCatching {
-            val mf = File(dir, "package.json")
-            if (mf.isFile) JSONObject(mf.readText()).optString("main") else ""
-        }.getOrDefault("")
+        val mf = File(dir, "package.json")
+        val main = if (mf.isFile) {
+            val stamp = "${mf.lastModified()}:${mf.length()}"
+            val cached = mainCache[dir.path]
+            if (cached?.first == stamp) {
+                cached.second
+            } else {
+                val value = runCatching { JSONObject(mf.readText()).optString("main") }.getOrDefault("")
+                mainCache[dir.path] = stamp to value
+                value
+            }
+        } else {
+            ""
+        }
         val rel = main.removePrefix("./").ifBlank { "index.js" }
         val f = File(dir, rel)
         val base = runCatching { dir.canonicalFile }.getOrDefault(dir)
@@ -45,20 +59,32 @@ object DshGoPluginTools {
      * 的工具声明。只认带 description 的对象，避免把 section / 元数据当工具。
      */
     fun declared(c: Context, p: DshGoPluginStore.Plugin): List<ToolDecl> {
+        val rev = DshGoPluginRuntime.revision
+        if (cacheRevision != rev) {
+            cacheRevision = rev
+            mainCache.clear()
+            toolCache.clear()
+        }
         val file = entryFile(c, p)
         if (!file.isFile) return emptyList()
+        val stamp = "${file.lastModified()}:${file.length()}"
+        val cached = toolCache[file.path]
+        if (cached?.first == stamp) return cached.second
+
         val text = runCatching { file.readText() }.getOrDefault("")
         if (text.isEmpty()) return emptyList()
         val re = Regex(
             """name\s*:\s*"([A-Za-z0-9_.-]+)"\s*,\s*description\s*:\s*"([\s\S]*?)"\s*,\s*parameters\s*:""",
         )
-        return re.findAll(text).mapNotNull { m ->
+        val tools = re.findAll(text).mapNotNull { m ->
             val name = m.groupValues.getOrNull(1)?.trim().orEmpty()
             val desc = m.groupValues.getOrNull(2)?.trim().orEmpty()
             if (name.isEmpty() || desc.isEmpty()) return@mapNotNull null
             val schema = extractSchema(text, m.range.last + 1)
             ToolDecl(name, desc, schema)
         }.distinctBy { it.name }.toList()
+        toolCache[file.path] = stamp to tools
+        return tools
     }
 
     /** 所有已安装且启用的本地插件工具。 */

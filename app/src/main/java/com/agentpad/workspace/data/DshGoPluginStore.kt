@@ -3,6 +3,7 @@ package com.agentpad.workspace.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.agentpad.workspace.data.dshgo.DshGoContributions
+import com.agentpad.workspace.data.dshgo.DshGoPluginRuntime
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -50,6 +51,10 @@ object DshGoPluginStore {
     private const val CUSTOM_DIR = "dshgo_custom_plugins"
     private const val MAX_IMPORT_BYTES = 64L * 1024L * 1024L
     private const val MAX_IMPORT_ENTRIES = 2000
+
+    /** package.json 解析缓存：目录 -> (lastModified:length, Plugin)。 */
+    private var customCacheRevision = -1L
+    private val customCache = HashMap<String, Pair<String, Plugin>>()
 
     private fun prefs(c: Context): SharedPreferences =
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -160,6 +165,7 @@ object DshGoPluginStore {
             if (name.isNotBlank()) {
                 customDirFor(c, name).takeIf { it.exists() }?.deleteRecursively()
             }
+            DshGoPluginRuntime.invalidate()
         }
         prefs(c).edit().putStringSet(KEY_INSTALLED, s).apply()
     }
@@ -271,11 +277,24 @@ object DshGoPluginStore {
     fun isCustom(c: Context, name: String): Boolean = customDirFor(c, name).isDirectory
 
     fun loadCustomPlugins(c: Context): List<Plugin> {
+        val rev = DshGoPluginRuntime.revision
+        if (customCacheRevision != rev) {
+            customCache.clear()
+            customCacheRevision = rev
+        }
         val dirs = customRoot(c).listFiles()?.filter { it.isDirectory } ?: return emptyList()
         return dirs.mapNotNull { dir ->
             val mf = File(dir, "package.json")
             if (!mf.isFile) return@mapNotNull null
-            runCatching { parseCustomManifest(JSONObject(mf.readText())) }.getOrNull()
+            val stamp = "${mf.lastModified()}:${mf.length()}"
+            val cached = customCache[dir.path]
+            val parsed = if (cached?.first == stamp) {
+                cached.second
+            } else {
+                runCatching { parseCustomManifest(JSONObject(mf.readText())) }.getOrNull()
+            }
+            if (parsed != null) customCache[dir.path] = stamp to parsed
+            parsed
         }.sortedBy { it.title.lowercase() }
     }
 
@@ -415,6 +434,7 @@ object DshGoPluginStore {
                     temp.copyRecursively(dest, overwrite = true)
                 }
                 temp.deleteRecursively()
+                DshGoPluginRuntime.invalidate()
                 setInstalled(c, plugin.name, true)
                 setEnabled(c, plugin.name, true)
                 return ImportResult(true, "插件「${plugin.title}」已导入并启用", plugin)

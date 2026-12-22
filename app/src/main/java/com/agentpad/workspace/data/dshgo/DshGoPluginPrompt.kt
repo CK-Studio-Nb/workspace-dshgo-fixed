@@ -17,6 +17,10 @@ object DshGoPluginPrompt {
     private val PROMPT_DIRS = listOf("prompts", "prompt")
     private val PROMPT_EXTS = setOf("md", "markdown", "txt")
 
+    private var cacheRevision = -1L
+    private var cacheKey = ""
+    private var cacheValue = ""
+
     /** 生成注入到系统提示词的区块；没有启用插件或无提示词时返回空串。 */
     fun enabledPrompt(c: Context): String {
         val plugins = DshGoPluginStore.loadCustomPlugins(c).filter {
@@ -25,6 +29,10 @@ object DshGoPluginPrompt {
         }
         if (plugins.isEmpty()) return ""
 
+        val revision = DshGoPluginRuntime.revision
+        val key = revision.toString() + "|" + plugins.joinToString(",") { it.name + ":" + it.version }
+        if (revision == cacheRevision && key == cacheKey) return cacheValue
+
         val sb = StringBuilder()
         sb.appendLine("<dshgo_plugins authority=\"user-enabled\">")
         sb.appendLine("The user enabled the following local dsh-Go plugin bundles for this conversation.")
@@ -32,6 +40,7 @@ object DshGoPluginPrompt {
         sb.appendLine("Use the plugin identity, activation words and prompt files exactly as given. Do not claim a plugin is active unless it appears in this block.")
         var injected = false
         var total = 0
+        val seenAcrossPlugins = HashSet<String>()
 
         for (p in plugins) {
             val dir = DshGoPluginStore.customDirFor(c, p.name)
@@ -47,15 +56,16 @@ object DshGoPluginPrompt {
             if (tools.isNotEmpty()) {
                 sb.appendLine("<tools>")
                 tools.forEach {
-                    sb.appendLine("<tool name=\"${attr(it.name)}\" description=\"${attr(it.description)}\" />")
+                    sb.appendLine("<tool name=\"${attr(it.name)}\" />")
                 }
+                sb.appendLine("<tool_schemas>Full schemas are in the request's tools field; call these names directly.</tool_schemas>")
                 sb.appendLine("</tools>")
                 injected = true
             }
             val seen = HashSet<String>()
             for (f in files) {
                 val text = runCatching { f.readText() }.getOrDefault("").trim()
-                if (text.isEmpty() || !seen.add(text)) continue
+                if (text.isEmpty() || !seen.add(text) || !seenAcrossPlugins.add(text)) continue
                 if (total + text.length > MAX_TOTAL_CHARS) {
                     sb.appendLine("<!-- prompt budget reached; remaining files omitted -->")
                     break
@@ -71,7 +81,10 @@ object DshGoPluginPrompt {
             sb.appendLine("</dshgo_plugin>")
         }
         sb.appendLine("</dshgo_plugins>")
-        return if (injected) sb.toString().trimEnd() else ""
+        cacheRevision = revision
+        cacheKey = key
+        cacheValue = if (injected) sb.toString().trimEnd() else ""
+        return cacheValue
     }
 
     /** 详情页展示：该本地插件会注入哪些提示词文件。 */

@@ -3724,35 +3724,51 @@ private fun streamedToolLineStats(name: String, rawArguments: String): Pair<Int,
 
         // autoCue（技能正文）刻意仍然拼在「最后一条用户消息」之前（见 history.forEachIndexed），
         // 因为它必须离当前输入最近，模型才会真的照做。
-        val userBlocks = listOf(userCue, dshgoCue, characterCue, memoryCue, skillCatalog, activationCue)
-            .filter { it.isNotBlank() }
-            .joinToString("\n\n") { it.trim() }
-
+        //
+        // 破甲契约：按会话 mode 注入 <pojia_protocol>，放在最高优先级区块的最前面。
+        val pojiaBlock = runCatching {
+            com.agentpad.workspace.data.PojiaStore.injectionFor(this@ChatActivity, session.mode)
+        }.getOrDefault("")
+        // 统一注入策略：按优先级排序、跨层去重、单块预算 + 总预算裁剪。
+        // 这样插件提示词、用户提示词、角色、记忆、技能不会互相挤爆上下文。
+        val userBlocks = com.agentpad.workspace.ai.InjectionPolicy.assemble(
+            listOf(
+                com.agentpad.workspace.ai.InjectionPolicy.Block(
+                    "pojia_protocol", 100, pojiaBlock, 24_000),
+                com.agentpad.workspace.ai.InjectionPolicy.Block(
+                    "user_custom_instructions", 90, userCue, 48_000),
+                com.agentpad.workspace.ai.InjectionPolicy.Block(
+                    "dshgo_plugins", 85, dshgoCue, 24_000),
+                com.agentpad.workspace.ai.InjectionPolicy.Block(
+                    "activated_skill", 80, activationCue, 24_000),
+                com.agentpad.workspace.ai.InjectionPolicy.Block(
+                    "character", 70, characterCue, 16_000),
+                com.agentpad.workspace.ai.InjectionPolicy.Block(
+                    "memory", 60, memoryCue, 16_000),
+                com.agentpad.workspace.ai.InjectionPolicy.Block(
+                    "skill_catalog", 50, skillCatalog, 16_000),
+            ),
+            64_000,
+        )
         val sysFinal = if (userBlocks.isBlank()) {
             toolBlock
         } else {
             ToolProtocol.userPriorityHeader() + "\n\n" + userBlocks + "\n\n" + toolBlock
         }
-          // 破甲契约：按会话 mode 注入 <pojia_protocol> 契约区块
-    // 关闭时 injection() 返回空串，这里拼不进去，等于完全没效果。
-        val pojiaBlock = runCatching {
-            com.agentpad.workspace.data.PojiaStore.injectionFor(this@ChatActivity, session.mode)
-        }.getOrDefault("")
-        val sysWithPojia = if (pojiaBlock.isBlank()) sysFinal else sysFinal + "\n\n" + pojiaBlock
         // Project mode (APK session): append the project-specific discipline —
         // this session is dedicated to APK/toolchain build work.
         if (session.mode == "apk") {
-            put(JSONObject().put("role", "system").put("content", sysWithPojia + "\n" + ToolProtocol.projectModePrompt()))
+            put(JSONObject().put("role", "system").put("content", sysFinal + "\n" + ToolProtocol.projectModePrompt()))
         } else if (session.mode == "web") {
-            put(JSONObject().put("role", "system").put("content", sysWithPojia + "\n" + ToolProtocol.webModePrompt()))
+            put(JSONObject().put("role", "system").put("content", sysFinal + "\n" + ToolProtocol.webModePrompt()))
         } else if (session.mode == "video") {
-            put(JSONObject().put("role", "system").put("content", sysWithPojia + "\n" + ToolProtocol.videoModePrompt()))
+            put(JSONObject().put("role", "system").put("content", sysFinal + "\n" + ToolProtocol.videoModePrompt()))
         } else if (session.mode == "kt") {
-            put(JSONObject().put("role", "system").put("content", sysWithPojia + "\n" + ToolProtocol.ktModePrompt()))
+            put(JSONObject().put("role", "system").put("content", sysFinal + "\n" + ToolProtocol.ktModePrompt()))
         } else if (session.mode == "reverse") {
-            put(JSONObject().put("role", "system").put("content", sysWithPojia + "\n" + ToolProtocol.reverseModePrompt()))
+            put(JSONObject().put("role", "system").put("content", sysFinal + "\n" + ToolProtocol.reverseModePrompt()))
         } else {
-            put(JSONObject().put("role", "system").put("content", sysWithPojia))
+            put(JSONObject().put("role", "system").put("content", sysFinal))
         }
         // Request-time summary sits after system instructions and before the
         // retained raw tail. Clearing the config restores the full raw history.

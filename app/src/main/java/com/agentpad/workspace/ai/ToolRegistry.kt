@@ -45,6 +45,8 @@ projectDir = projectDir,
     private val registeredSkillToolNames = mutableListOf<String>()
     /** 本次 loadDshGoTools() 注册的本地插件工具名，用于刷新时反注册。 */
     private val registeredDshGoToolNames = mutableListOf<String>()
+    /** 已注册本地插件工具集合的指纹；每轮请求只做一次廉价比较。 */
+    private var dshGoToolFingerprint = ""
 
     init {
         register("terminal") { args ->
@@ -377,12 +379,19 @@ projectDir = projectDir,
      * profile 类工具返回插件版本、提示词文件和注入状态。
      */
     fun loadDshGoTools() {
+        val enabled = runCatching { DshGoPluginTools.enabled(appContext) }.getOrElse { emptyList() }
+        val fingerprint = enabled.joinToString("|") {
+            "${it.first.name}@${it.first.version}@${it.first.title}>${it.second.name}:${it.second.description.hashCode()}:${it.second.schema}"
+        }
+        val allRegistered = registeredDshGoToolNames.size == enabled.size &&
+            registeredDshGoToolNames.all { tools.containsKey(it) }
+        if (fingerprint == dshGoToolFingerprint && allRegistered) return
+
         registeredDshGoToolNames.forEach {
             tools.remove(it)
             remoteSpecs.remove(it)
         }
         registeredDshGoToolNames.clear()
-        val enabled = runCatching { DshGoPluginTools.enabled(appContext) }.getOrElse { emptyList() }
         for ((p, d) in enabled) {
             var name = d.name
             if (tools.containsKey(name)) {
@@ -409,6 +418,7 @@ projectDir = projectDir,
             }
             registeredDshGoToolNames.add(name)
         }
+        dshGoToolFingerprint = fingerprint
     }
 
     /** 执行一个插件：JS 类型走 PluginRuntime，声明式类型走宿主原子能力。 */
