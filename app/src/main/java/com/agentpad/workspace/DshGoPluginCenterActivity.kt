@@ -158,7 +158,7 @@ class DshGoPluginCenterActivity : ComponentActivity() {
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(filtered) { p -> PluginRow(p, onDetail) }
+                items(filtered) { p -> PluginRow(p) { onDetail(p) } }
             }
         }
     }

@@ -197,7 +197,7 @@ class DshGoSeatsActivity : ComponentActivity() {
 
     @Composable
     private fun MiniButton(label: String, onClick: () -> Unit) {
-        OutlinedButton(onClick = onClick, modifier = Modifier.weight(1f)) {
+        OutlinedButton(onClick = onClick) {
             Text(label, fontSize = 12.sp)
         }
     }
@@ -236,10 +236,13 @@ class DshGoSeatsActivity : ComponentActivity() {
             Text("效果白名单：insert · command · open · link · toast · copy · refresh · patch",
                 fontSize = 11.sp, color = AColors.Faint, modifier = Modifier.padding(top = 2.dp))
             SectionLabel("实时组件树预览")
+            val parsedView = remember(preview) {
+                try { org.json.JSONObject(preview) } catch (_: Exception) { null }
+            }
             AgentCard {
-                try {
+                if (parsedView != null) {
                     DshGoViewRenderer.Render(
-                        view = org.json.JSONObject(preview),
+                        view = parsedView,
                         onAction = { id, args ->
                             val effObj = org.json.JSONObject().put("type", "toast")
                                 .put("text", "动作 $id 已触发")
@@ -249,7 +252,7 @@ class DshGoSeatsActivity : ComponentActivity() {
                         },
                         onSubmit = { values -> log = "form.submit → $values" },
                     )
-                } catch (_: Exception) {
+                } else {
                     Text("视图 JSON 解析失败", fontSize = 12.sp, color = AColors.Muted)
                 }
             }
@@ -336,6 +339,8 @@ class DshGoSeatsActivity : ComponentActivity() {
             "{\"label\":\"复制\",\"action\":\"doCopy\"}]}," +
             "{\"type\":\"options\",\"id\":\"range\",\"options\":[\"今天\",\"本周\",\"本月\"]}," +
             "{\"type\":\"callout\",\"tone\":\"info\",\"text\":\"这是一段 **粗体** 与 `代码` 的提示\"}]}"
+
+        private const val SAMPLE_CONTRIBUTIONS = """{"v":1,"bridge":"dshgo","rev":"demo","bootRev":"demo","limits":{"effectsPerInvoke":4,"viewTimeoutMs":3000,"pendingPerPlugin":2},"plugins":[{"pkg":"demo.plugin","version":"1.0.0","title":"示例插件","icon":"","wants":[],"state":"ok","native":true,"contributes":{"composer.actions":[{"id":"demo.insert","label":"插入","icon":"","effect":["insert"],"ready":true,"requires":[]}],"message.actions":[],"composer.strip":[],"panels":[{"id":"demo.panel","title":"示例面板","icon":"","placement":["chat.panel"],"ready":true,"live":false,"presentation":"page","micro":false}],"media":[],"micro":[],"overlays":[],"composer.tools":[],"session.actions":[],"turn.note":[]},"issues":[],"capabilities":["insert","panel"]}]}"""
     }
 
     // ---------------- 连接器 ----------------

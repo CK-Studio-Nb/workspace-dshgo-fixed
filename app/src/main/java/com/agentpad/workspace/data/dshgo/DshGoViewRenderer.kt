@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agentpad.workspace.ui.AColors
@@ -322,9 +323,14 @@ object DshGoViewRenderer {
         }
     }
 
-    private fun evalArithmetic(s: String): Double {
-        var pos = 0
-        fun expr(): Double {
+    private fun evalArithmetic(s: String): Double = ArithmeticParser(s).parse()
+
+    private class ArithmeticParser(private val s: String) {
+        private var pos = 0
+
+        fun parse(): Double = expr()
+
+        private fun expr(): Double {
             var v = term()
             while (pos < s.length && (s[pos] == '+' || s[pos] == '-')) {
                 val op = s[pos++]; val r = term()
@@ -332,14 +338,8 @@ object DshGoViewRenderer {
             }
             return v
         }
-        fun factor(): Double {
-            while (pos < s.length && s[pos] == ' ') pos++
-            if (pos < s.length && s[pos] == '(') { pos++; val v = expr(); if (pos < s.length && s[pos] == ')') pos++; return v }
-            val start = pos
-            while (pos < s.length && (s[pos].isDigit() || s[pos] == '.')) pos++
-            return s.substring(start, pos).toDoubleOrNull() ?: 0.0
-        }
-        fun term(): Double {
+
+        private fun term(): Double {
             var v = factor()
             while (pos < s.length && (s[pos] == '*' || s[pos] == '/')) {
                 val op = s[pos++]; val r = factor()
@@ -347,7 +347,19 @@ object DshGoViewRenderer {
             }
             return v
         }
-        return expr()
+
+        private fun factor(): Double {
+            while (pos < s.length && s[pos] == ' ') pos++
+            if (pos < s.length && s[pos] == '(') {
+                pos++
+                val v = expr()
+                if (pos < s.length && s[pos] == ')') pos++
+                return v
+            }
+            val start = pos
+            while (pos < s.length && (s[pos].isDigit() || s[pos] == '.')) pos++
+            return s.substring(start, pos).toDoubleOrNull() ?: 0.0
+        }
     }
 
     @Composable
@@ -682,7 +694,7 @@ object DshGoViewRenderer {
                             c.draft[key] = value
                         }
                         val evt = JSONObject().put(if (multi) "values" else "value",
-                            if (multi) JSONArray((c.draft[key] as? List<*>) ?: emptyList()) else value)
+                            if (multi) JSONArray((c.draft[key] as? List<*>) ?: emptyList<Any?>()) else value)
                         c.onAction(id, evt)
                     },
                     label = { Text(opt.optString("label"), fontSize = 11.sp) },
@@ -789,8 +801,8 @@ object DshGoViewRenderer {
                 }
             }
             "slider" -> {
-                val min = o.optFloat("min", 0f); val max = o.optFloat("max", 100f)
-                var v = (c.draft[key] as? Number)?.toFloat() ?: o.optFloat("value", min)
+                val min = o.optDouble("min", 0.0).toFloat(); val max = o.optDouble("max", 100.0).toFloat()
+                var v = (c.draft[key] as? Number)?.toFloat() ?: o.optDouble("value", min.toDouble()).toFloat()
                 Column(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(label, fontSize = 12.sp, color = AColors.InkSoft)

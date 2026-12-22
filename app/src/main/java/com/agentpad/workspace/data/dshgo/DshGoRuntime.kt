@@ -167,11 +167,12 @@ object DshGoRuntime {
 
     /** speech：文字转语音。源码 speech.speak / voice。返回是否可用。 */
     fun speak(c: Context, text: String): Boolean {
-        val tts = TextToSpeech(c) { status ->
+        var tts: TextToSpeech? = null
+        tts = TextToSpeech(c) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 @Suppress("DEPRECATION")
-                tts.setLanguage(Locale.CHINESE)
-                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dsh_tts")
+                tts?.language = Locale.CHINESE
+                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dsh_tts")
             }
         }
         return true

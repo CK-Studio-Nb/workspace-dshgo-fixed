@@ -53,7 +53,7 @@ object DshGoPluginStore {
         return out
     }
 
-    /** 读取全部官方市场插件（assets/dshgo/market/*.json）。 */
+    /** 读取全部官方市场插件（assets/dshgo/market 目录内的 .json）。 */
     fun loadPlugins(c: Context): List<Plugin> {
         val out = ArrayList<Plugin>()
         val am = c.assets

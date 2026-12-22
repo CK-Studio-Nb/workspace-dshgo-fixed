@@ -5,7 +5,7 @@ import android.content.SharedPreferences
 
 /**
  * dsh-Go 座位系统（seams / slot / seat）—— 对应源码 app/lib/plugins/seams/：
- * slot_catalog.dart、seat_models.dart、seat_planner.dart、adapters/*。
+ * slot_catalog.dart、seat_models.dart、seat_planner.dart、adapters 目录。
  *
  * 源码里一份插件通过 seam 声明它占据哪个座位（seat），座位按 slot_catalog 的
  * SlotKind / SlotScope / SeatPriority / SeatPolicy 映射到 native / island / webLink / hidden
