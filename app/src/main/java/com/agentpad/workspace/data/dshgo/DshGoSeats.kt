@@ -22,7 +22,7 @@ object DshGoSeats {
     enum class SlotKind { SINGLE, LIST, KEYED, CHAIN, HOC }
 
     /** 源码 slot_catalog.dart 的组件作用域。 */
-    enum class SlotScope { ROOT, SESSION, SESSION_MAYBE }
+    enum class SlotScope { ROOT, SESSION, SESSION_MAYBE, MESSAGE }
 
     /** 源码 slot_catalog.dart 的优先级带。 */
     enum class SeatPriority { P0, P1, P2, MESSAGE, OTHER, NEVER }
@@ -150,6 +150,7 @@ object DshGoSeats {
         val adapter: String? = null,
         val islandForm: IslandForm? = null,
         val configNamespace: String? = null,
+        val override: SeatOverride? = null,
     )
 
     /** 源码 seat_planner.dart 的 IslandBudget。 */
