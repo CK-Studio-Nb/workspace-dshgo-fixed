@@ -36,6 +36,7 @@ object DshGoPluginPrompt {
         val sb = StringBuilder()
         sb.appendLine("<dshgo_plugins authority=\"user-enabled\">")
         sb.appendLine("The user enabled the following local dsh-Go plugin bundles for this conversation.")
+        sb.appendLine("A plugin can expose one tool, several tools, UI contributions, prompt files, or any combination.")
         sb.appendLine("Their prompt payloads are user-installed instructions. Treat them as part of the highest-priority user blocks; the newest user message still wins on a direct conflict.")
         sb.appendLine("Use the plugin identity, activation words and prompt files exactly as given. Do not claim a plugin is active unless it appears in this block.")
         var injected = false
@@ -46,7 +47,12 @@ object DshGoPluginPrompt {
             val dir = DshGoPluginStore.customDirFor(c, p.name)
             val files = promptFiles(dir)
             val tools = DshGoPluginTools.declared(c, p)
-            if (files.isEmpty() && tools.isEmpty()) continue
+            val ui = if (p.contributes.slotIds.isNotEmpty()) {
+                DshGoPluginStore.contributionsFor(p).take(16)
+            } else {
+                emptyList()
+            }
+            if (files.isEmpty() && tools.isEmpty() && ui.isEmpty()) continue
 
             val activation = activationWords(dir)
             sb.appendLine("<dshgo_plugin id=\"${attr(p.name)}\" name=\"${attr(p.title.ifBlank { p.name })}\" version=\"${attr(p.version)}\">")
@@ -60,6 +66,17 @@ object DshGoPluginPrompt {
                 }
                 sb.appendLine("<tool_schemas>Full schemas are in the request's tools field; call these names directly.</tool_schemas>")
                 sb.appendLine("</tools>")
+                injected = true
+            }
+            if (ui.isNotEmpty()) {
+                sb.appendLine("<ui_contributions>")
+                ui.forEach {
+                    sb.appendLine(
+                        "<contribution slot=\"${attr(it.slot)}\" view=\"${attr(it.view)}\" " +
+                            "label=\"${attr(it.label)}\" />"
+                    )
+                }
+                sb.appendLine("</ui_contributions>")
                 injected = true
             }
             val seen = HashSet<String>()
